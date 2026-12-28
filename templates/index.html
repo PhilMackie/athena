@@ -1021,15 +1021,19 @@ async function handleAddTaskDirect(input, section, dateStr, advanceFocus) {
 
 // ── Card Panel ────────────────────────────────────────────────────────────────
 
+// Order matters: this drives swatch-picker display order and "Sort by
+// Color" grouping order. Pink first, red last — Phil finds pink relaxing
+// for morning/early tasks and reaches red for whatever's left at the end
+// (2026-12-27) — same order as BLOCK_COLOR_SEQUENCE in daemons/blocks.py.
 const COLOR_MAP = {
-    red:    '#ff4444',
-    orange: '#ff8c00',
-    yellow: '#ffd700',
-    green:  '#44cc66',
-    teal:   '#00bcd4',
-    blue:   '#4488ff',
-    purple: '#b967ff',
     pink:   '#ff69b4',
+    purple: '#b967ff',
+    blue:   '#4488ff',
+    teal:   '#00bcd4',
+    green:  '#44cc66',
+    yellow: '#ffd700',
+    orange: '#ff8c00',
+    red:    '#ff4444',
 };
 
 function hexToRgba(hex, alpha) {

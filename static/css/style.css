@@ -1727,13 +1727,14 @@ input[type="text"]:focus {
 }
 .today-send-select {
     flex: 1;
-    background: transparent;
+    background: var(--bg-card);
     color: var(--text-primary);
     border: 1px solid var(--border);
     font-family: var(--font-mono);
     font-size: 0.6875rem;
     padding: 4px;
 }
+.today-send-select option { background: var(--bg-card); color: var(--text-primary); }
 .today-send-btn { white-space: nowrap; }
 
 /* ── View-by filter ─────────────────────────────────────────────────────── */
@@ -1748,13 +1749,14 @@ input[type="text"]:focus {
     margin-bottom: 4px;
 }
 .wp-view-filter select {
-    background: transparent;
+    background: var(--bg-card);
     color: var(--text-primary);
     border: 1px solid var(--border);
     font-family: var(--font-mono);
     font-size: 0.6875rem;
     padding: 4px 6px;
 }
+.wp-view-filter select option { background: var(--bg-card); color: var(--text-primary); }
 .wp-view-filter button {
     background: transparent;
     border: 1px solid var(--border);

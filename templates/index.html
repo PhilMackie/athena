@@ -12,13 +12,16 @@
 <div id="screen-glitch-overlay"></div>
 <div class="page-header">
     <div class="page-header-right">
-        <button class="logout-btn" id="toggle-done-btn" title="Hide/show done">&#10003;</button>
-        <button class="logout-btn" id="operations-btn" title="Operations" onclick="openOperationsModal()">&#9678;</button>
-        <button class="logout-btn" id="recurring-btn" title="Recurring" onclick="openRecurringModal()">&#8734;</button>
-        <button class="logout-btn" id="birthday-btn" title="Birthdays" onclick="openBirthdayModal()">&#127874;</button>
-        <button class="logout-btn" id="blocks-btn" title="Time Blocks" onclick="toggleBlocksView()"><img src="/static/icons/lego-brick.svg" class="icon-lego icon-lego-btn" alt="Time Blocks"></button>
-        <a href="#" class="logout-btn" onclick="navigateToQuanta();return false;">Quanta</a>
-        <a href="/logout" class="logout-btn">Logout</a>
+        <button class="logout-btn header-hamburger-btn" id="header-hamburger-btn" title="Menu" onclick="toggleHeaderMenu()">&#9776;</button>
+        <div class="header-menu-items" id="header-menu-items">
+            <button class="logout-btn" id="blocks-btn" title="Time Blocks" onclick="toggleBlocksView()"><img src="/static/icons/lego-brick.svg" class="icon-lego icon-lego-btn" alt="Time Blocks"></button>
+            <button class="logout-btn" id="toggle-done-btn" title="Hide/show done">&#10003;</button>
+            <button class="logout-btn" id="operations-btn" title="Operations" onclick="openOperationsModal()">&#9678;</button>
+            <button class="logout-btn" id="recurring-btn" title="Recurring" onclick="openRecurringModal()">&#8734;</button>
+            <button class="logout-btn" id="birthday-btn" title="Birthdays" onclick="openBirthdayModal()">&#127874;</button>
+            <a href="#" class="logout-btn" onclick="navigateToQuanta();return false;">Quanta</a>
+            <a href="/logout" class="logout-btn">Logout</a>
+        </div>
     </div>
     <h1 style="display:flex;align-items:center;gap:10px">
         <img id="owl-logo" src="/static/icons/athena.svg" style="width:28px;height:28px" onclick="goToToday()" title="Go to today">
@@ -44,6 +47,19 @@
         <span class="week-num-label" id="week-num-label">&#8203;</span>
     </div>
     <button class="week-nav-btn" id="next-week">&#8594;</button>
+</div>
+
+<!-- View-by filter: marks (never hides — see tunnel-vision precedent) tasks
+     matching a chosen tag, color, or block across the week -->
+<div class="wp-view-filter" id="wp-view-filter">
+    <select id="wp-view-filter-type">
+        <option value="">View by&hellip;</option>
+        <option value="tag">Tag</option>
+        <option value="color">Color</option>
+        <option value="block">Block</option>
+    </select>
+    <select id="wp-view-filter-value" style="display:none"></select>
+    <button id="wp-view-filter-clear" style="display:none" title="Clear">&times;</button>
 </div>
 
 <!-- 7-column day grid -->
@@ -424,6 +440,15 @@
         <h2><img src="/static/icons/lego-brick.svg" class="icon-lego icon-lego-title" alt=""> Time Blocks</h2>
         <button class="blk-modal-close" onclick="closeBlocksView()">&#10005;</button>
     </div>
+    <div class="wp-view-filter" id="blk-view-filter">
+        <select id="blk-view-filter-type">
+            <option value="">View by&hellip;</option>
+            <option value="tag">Tag</option>
+            <option value="color">Color</option>
+        </select>
+        <select id="blk-view-filter-value" style="display:none"></select>
+        <button id="blk-view-filter-clear" style="display:none" title="Clear">&times;</button>
+    </div>
     <div class="blk-stack-wrap">
         <div class="blk-stack" id="blk-stack"></div>
         <button class="blk-add-block-btn" id="blk-add-block-btn">+ Add Block</button>
@@ -760,6 +785,9 @@ function renderWeek(data) {
         }
         if (matchTask) openCardPanel(matchTask);
     }
+
+    refreshWeekViewFilterUI(data);
+    applyWeekViewFilter();
 }
 
 function makeTaskEl(task, dateStr, section, prefixColorMap = {}) {
@@ -1026,6 +1054,155 @@ function buildPrefixColorMap(data) {
         map[prefix] = colorKeys[h];
     });
     return map;
+}
+
+// ── View-by filter (tag / color / block) ────────────────────────────────────
+// Marks matching tasks, never hides non-matching ones — Operations' tunnel
+// vision was reverted for exactly this reason (see CLAUDE.md "Operations").
+
+function getTaskTag(text) {
+    const m = text && text.match(/^(.+?) - /i);
+    return m ? m[1].toLowerCase() : null;
+}
+
+function loadViewFilter(key) {
+    try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; }
+}
+function saveViewFilter(key, filter) {
+    try {
+        if (filter) localStorage.setItem(key, JSON.stringify(filter));
+        else localStorage.removeItem(key);
+    } catch {}
+}
+
+let weekViewFilter = loadViewFilter('athena-week-view-filter');
+let blockViewFilter = loadViewFilter('athena-block-view-filter');
+
+function collectTagOptions(tasks) {
+    const tags = new Set();
+    tasks.forEach(t => { const tag = getTaskTag(t.text); if (tag) tags.add(tag); });
+    return [...tags].sort().map(t => ({ value: t, label: t }));
+}
+function collectColorOptions(tasks) {
+    const colors = new Set();
+    tasks.forEach(t => { if (t.color) colors.add(t.color); });
+    return [...colors].map(c => ({ value: c, label: c[0].toUpperCase() + c.slice(1) }));
+}
+function allWeekTasks(data) {
+    return [...data.days.flatMap(d => d.items), ...(data.scratchpad || []), ...data.someday];
+}
+function allBlockViewTasks(blocks, today) {
+    return [...today.items, ...blocks.flatMap(b => [...b.tasks, ...b.linked_tasks])];
+}
+
+function refreshViewFilterControl({ typeId, valueId, clearId, get, set, tasks, apply }) {
+    const typeSel = document.getElementById(typeId);
+    const valueSel = document.getElementById(valueId);
+    const clearBtn = document.getElementById(clearId);
+    const filter = get();
+    typeSel.value = filter ? filter.type : '';
+
+    function optionsFor(type) {
+        if (type === 'tag') return collectTagOptions(tasks());
+        if (type === 'color') return collectColorOptions(tasks());
+        if (type === 'block') return cachedBlocks.map(b => ({ value: b.id, label: b.name }));
+        return [];
+    }
+
+    function populateValues() {
+        const options = optionsFor(typeSel.value);
+        valueSel.innerHTML = '';
+        options.forEach(o => {
+            const el = document.createElement('option');
+            el.value = o.value;
+            el.textContent = o.label;
+            valueSel.appendChild(el);
+        });
+        const current = get();
+        if (current && current.type === typeSel.value && options.some(o => o.value === current.value)) {
+            valueSel.value = current.value;
+        } else if (options.length) {
+            set({ type: typeSel.value, value: options[0].value });
+            valueSel.value = options[0].value;
+        } else {
+            set(null);
+        }
+        valueSel.style.display = typeSel.value && options.length ? '' : 'none';
+        clearBtn.style.display = get() ? '' : 'none';
+    }
+
+    if (typeSel.value) populateValues();
+    else {
+        valueSel.innerHTML = '';
+        valueSel.style.display = 'none';
+        clearBtn.style.display = 'none';
+    }
+
+    typeSel.onchange = async () => {
+        set(null);
+        if (typeSel.value === 'block' && cachedBlocks.length === 0) await fetchBlocksList();
+        populateValues();
+        apply();
+    };
+    valueSel.onchange = () => {
+        set({ type: typeSel.value, value: valueSel.value });
+        clearBtn.style.display = '';
+        apply();
+    };
+    clearBtn.onclick = () => {
+        set(null);
+        typeSel.value = '';
+        valueSel.innerHTML = '';
+        valueSel.style.display = 'none';
+        clearBtn.style.display = 'none';
+        apply();
+    };
+}
+
+function applyViewFilterToItems(selector, filter) {
+    const items = document.querySelectorAll(selector);
+    items.forEach(el => el.classList.remove('view-match', 'view-dim'));
+    if (!filter || !filter.value) return;
+    items.forEach(el => {
+        let match = false;
+        if (filter.type === 'tag') match = getTaskTag(el.dataset.text) === filter.value;
+        else if (filter.type === 'color') match = (el.dataset.color || '') === filter.value;
+        else if (filter.type === 'block') match = (el.dataset.blockId || '') === filter.value;
+        el.classList.add(match ? 'view-match' : 'view-dim');
+    });
+}
+
+function applyWeekViewFilter() {
+    applyViewFilterToItems(
+        '#week-grid .wp-task-item, #scratchpad-tasks .wp-task-item, #someday-tasks .wp-task-item',
+        weekViewFilter
+    );
+}
+function applyBlockViewFilter() {
+    applyViewFilterToItems('#blk-stack .wp-task-item', blockViewFilter);
+}
+
+function refreshWeekViewFilterUI(data) {
+    refreshViewFilterControl({
+        typeId: 'wp-view-filter-type',
+        valueId: 'wp-view-filter-value',
+        clearId: 'wp-view-filter-clear',
+        get: () => weekViewFilter,
+        set: (f) => { weekViewFilter = f; saveViewFilter('athena-week-view-filter', f); },
+        tasks: () => allWeekTasks(data),
+        apply: applyWeekViewFilter,
+    });
+}
+function refreshBlockViewFilterUI(blocks, today) {
+    refreshViewFilterControl({
+        typeId: 'blk-view-filter-type',
+        valueId: 'blk-view-filter-value',
+        clearId: 'blk-view-filter-clear',
+        get: () => blockViewFilter,
+        set: (f) => { blockViewFilter = f; saveViewFilter('athena-block-view-filter', f); },
+        tasks: () => allBlockViewTasks(blocks, today),
+        apply: applyBlockViewFilter,
+    });
 }
 
 const RECUR_OPTIONS = [
@@ -1488,6 +1665,31 @@ function applyHideDone() {
 }
 
 document.getElementById('toggle-done-btn').addEventListener('click', toggleHideDone);
+
+// ── Mobile header menu ─────────────────────────────────────────────────────────
+// Below the 819px breakpoint the 7 header buttons no longer fit in one row and
+// started overlapping the title/owl — collapsed into a hamburger dropdown there;
+// desktop keeps the plain button row (CSS only shows the hamburger on mobile).
+
+function toggleHeaderMenu() {
+    document.getElementById('header-menu-items').classList.toggle('open');
+}
+
+document.getElementById('header-menu-items').addEventListener('click', () => {
+    document.getElementById('header-menu-items').classList.remove('open');
+});
+
+document.addEventListener('click', e => {
+    const menu = document.getElementById('header-menu-items');
+    if (!menu.classList.contains('open')) return;
+    if (e.target.id === 'header-hamburger-btn' || menu.contains(e.target)) return;
+    menu.classList.remove('open');
+});
+
+document.addEventListener('click', e => {
+    if (e.target.closest('.block-color-btn')) return;
+    document.querySelectorAll('.block-color-popover').forEach(p => p.style.display = 'none');
+});
 
 // ── Binding Options ────────────────────────────────────────────────────────────
 
@@ -2640,9 +2842,72 @@ function makeBlockTaskEl(task, blockId) {
     return div;
 }
 
+// The Today card is delegation-only: no completing tasks here, only selecting
+// some and sending them into a block. Completion still works normally inside
+// a block's own list (makeBlockTaskEl) and for linked tasks shown there
+// (makeTaskEl) — this is a separate render path just for the Today card.
+function makeTodayTaskEl(task, dateStr, section) {
+    const div = document.createElement('div');
+    div.className = 'wp-task-item' + (task.checked ? ' checked' : '')
+                   + (task.operation_id ? ' op-tagged' : '');
+    div.dataset.sectionIdx = task.section_idx;
+    div.dataset.date = dateStr;
+    div.dataset.section = section;
+    div.dataset.text = task.text;
+    div.dataset.color = task.color || '';
+    div.dataset.blockId = task.block_id || '';
+
+    let badges = '';
+    if (task.recur) badges += `<span class="wp-recur-badge" title="Recurring: ${esc(task.recur)}">&#8635;</span>`;
+    if (task.attachment) badges += `<span class="wp-attach-badge" title="${esc(task.attachment)}">&#128206;</span>`;
+    if (task.note) badges += `<span class="wp-note-dot">&#183;</span>`;
+    if (task.block_id) badges += `<span class="wp-block-badge" title="Filed in a Time Block"><img src="/static/icons/lego-brick.svg" class="icon-lego icon-lego-badge" alt=""></span>`;
+
+    div.innerHTML = `
+        <div class="wp-task-row">
+            <input type="checkbox" class="wp-task-check today-select-check" title="Select to send to a block">
+            <span class="wp-task-text">${esc(task.text)}${badges}</span>
+        </div>`;
+
+    div.querySelector('.today-select-check').addEventListener('change', e => {
+        div.classList.toggle('today-selected', e.target.checked);
+        updateTodaySendBar();
+    });
+
+    div.querySelector('.wp-task-text').addEventListener('click', () => {
+        openCardPanel({
+            text: task.text,
+            note: task.note || '',
+            date_str: dateStr,
+            section: section,
+            section_idx: task.section_idx,
+            recur: task.recur || null,
+            attachment: task.attachment || null,
+            is_someday: false,
+            steps: task.steps || [],
+            color: task.color || null,
+            block_id: task.block_id || null,
+            operation_id: task.operation_id || null,
+        });
+    });
+
+    return div;
+}
+
+function updateTodaySendBar() {
+    const bar = document.getElementById('today-send-bar');
+    if (!bar) return;
+    const count = document.querySelectorAll('#blk-stack .block-col-today .today-selected').length;
+    bar.style.display = count ? 'flex' : 'none';
+    const countEl = document.getElementById('today-send-count');
+    if (countEl) countEl.textContent = `${count} selected`;
+}
+
 function renderTodayCard(today) {
     const col = document.createElement('div');
     col.className = 'block-col block-col-today' + (localStorage.getItem(TODAY_COLLAPSED_KEY) === '1' ? ' collapsed' : '');
+
+    const blockOptions = cachedBlocks.map(b => `<option value="${b.id}">${esc(b.name)}</option>`).join('');
 
     col.innerHTML = `
         <div class="block-header">
@@ -2652,6 +2917,11 @@ function renderTodayCard(today) {
             </span>
         </div>
         <div class="block-tasks" data-kind="today" data-date="${today.date_str}" data-section="${today.name}"></div>
+        <div class="today-send-bar" id="today-send-bar" style="display:none">
+            <span class="today-send-count" id="today-send-count">0 selected</span>
+            <select class="today-send-select" id="today-send-select">${blockOptions}</select>
+            <button class="wp-modal-btn wp-modal-confirm today-send-btn" id="today-send-btn">Send</button>
+        </div>
         <div class="wp-task-add">
             <input type="text" class="wp-add-input today-add-input" placeholder="+" autocomplete="off">
         </div>
@@ -2666,7 +2936,28 @@ function renderTodayCard(today) {
 
     const tasksEl = col.querySelector('.block-tasks');
     today.items.forEach(task => {
-        tasksEl.appendChild(makeTaskEl(task, today.date_str, today.name));
+        tasksEl.appendChild(makeTodayTaskEl(task, today.date_str, today.name));
+    });
+
+    col.querySelector('#today-send-btn').addEventListener('click', async () => {
+        const blockId = col.querySelector('#today-send-select').value;
+        if (!blockId) return;
+        const selected = Array.from(tasksEl.querySelectorAll('.wp-task-item.today-selected'));
+        if (!selected.length) return;
+        for (const el of selected) {
+            await fetchApi('/api/blocks/task/link', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    date: el.dataset.date,
+                    section: el.dataset.section,
+                    section_idx: parseInt(el.dataset.sectionIdx),
+                    block_id: blockId,
+                }),
+            });
+        }
+        await loadBlocks();
+        loadWeek(currentWeekMonday);
     });
 
     const addInput = col.querySelector('.today-add-input');
@@ -2699,19 +2990,49 @@ function renderBlocksView(blocks, today) {
         col.className = 'block-col' + (collapsed.includes(block.id) ? ' collapsed' : '');
         col.dataset.blockId = block.id;
 
+        const swatchStyle = block.color && COLOR_MAP[block.color] ? `background:${COLOR_MAP[block.color]}` : '';
         col.innerHTML = `
             <div class="block-header">
+                <span class="wp-drag-handle blk-drag-handle" title="Drag to reorder">&#9776;</span>
                 <input type="text" class="block-name-input" value="${esc(block.name)}" autocomplete="off">
                 <span class="day-header-btns">
+                    <span class="block-color-btn" title="Block color" style="${swatchStyle}"></span>
                     <button class="wp-day-eye block-eye" title="Hide/show">&#9900;</button>
                     <button class="block-delete-btn" title="Delete block">&#10005;</button>
                 </span>
+                <div class="block-color-popover" style="display:none"></div>
             </div>
             <div class="block-tasks" id="block-tasks-${block.id}" data-kind="block" data-block-id="${block.id}"></div>
             <div class="wp-task-add">
                 <input type="text" class="wp-add-input block-add-input" placeholder="+" autocomplete="off">
             </div>
         `;
+
+        const colorPopover = col.querySelector('.block-color-popover');
+        Object.entries(COLOR_MAP).forEach(([name, hex]) => {
+            const sw = document.createElement('div');
+            sw.className = 'wp-card-color-swatch' + (block.color === name ? ' active' : '');
+            sw.style.background = hex;
+            sw.title = name;
+            sw.addEventListener('click', async e => {
+                e.stopPropagation();
+                colorPopover.style.display = 'none';
+                await fetchApi('/api/blocks/color', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ block_id: block.id, color: name }),
+                });
+                await loadBlocks();
+                loadWeek(currentWeekMonday);
+            });
+            colorPopover.appendChild(sw);
+        });
+        col.querySelector('.block-color-btn').addEventListener('click', e => {
+            e.stopPropagation();
+            const isOpen = colorPopover.style.display !== 'none';
+            document.querySelectorAll('.block-color-popover').forEach(p => p.style.display = 'none');
+            colorPopover.style.display = isOpen ? 'none' : 'flex';
+        });
 
         const nameInput = col.querySelector('.block-name-input');
         let nameOriginal = block.name;
@@ -2773,6 +3094,8 @@ function renderBlocksView(blocks, today) {
     });
 
     initBlocksViewSortables();
+    refreshBlockViewFilterUI(blocks, today);
+    applyBlockViewFilter();
 }
 
 function initBlocksViewSortables() {
@@ -2876,6 +3199,29 @@ function initBlocksViewSortables() {
         if (!isTouch) opts.handle = '.wp-drag-handle';
         blockSortables.push(Sortable.create(list, opts));
     });
+
+    const stackEl = document.getElementById('blk-stack');
+    blockSortables.push(Sortable.create(stackEl, {
+        animation: 150,
+        ghostClass: 'sortable-ghost',
+        chosenClass: 'sortable-chosen',
+        handle: isTouch ? undefined : '.blk-drag-handle',
+        delay: 200,
+        delayOnTouchOnly: true,
+        touchStartThreshold: 5,
+        filter: '.block-col-today',
+        preventOnFilter: false,
+        onEnd: async () => {
+            const orderedIds = Array.from(stackEl.querySelectorAll('.block-col:not(.block-col-today)'))
+                .map(el => el.dataset.blockId);
+            await fetchApi('/api/blocks/reorder', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ordered: orderedIds }),
+            });
+            loadBlocks();
+        },
+    }));
 }
 
 document.getElementById('blk-add-block-btn').addEventListener('click', async () => {

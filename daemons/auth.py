@@ -7,6 +7,8 @@ import time
 from functools import wraps
 from flask import session, redirect, url_for, request
 
+import config
+
 # Rate limiting storage (in-memory, resets on restart)
 _failed_attempts = {}  # ip -> {"count": int, "lockout_until": timestamp}
 
@@ -79,6 +81,19 @@ def login_required(f):
     """Decorator to require authentication."""
     @wraps(f)
     def decorated_function(*args, **kwargs):
+        if not session.get("authenticated"):
+            return redirect(url_for("login_page"))
+        return f(*args, **kwargs)
+    return decorated_function
+
+
+def login_required_or_internal(f):
+    """Like login_required, but also accepts the shared X-Internal-Token header
+    (same pattern Quanta uses for its own internal routes) for headless clients like SYD."""
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        if request.headers.get("X-Internal-Token") == config.INTERNAL_TOKEN:
+            return f(*args, **kwargs)
         if not session.get("authenticated"):
             return redirect(url_for("login_page"))
         return f(*args, **kwargs)

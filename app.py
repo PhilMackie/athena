@@ -5,7 +5,7 @@ import logging
 import requests
 import config
 from daemons.auth import (
-    login_required, verify_pin, is_locked_out,
+    login_required, login_required_or_internal, verify_pin, is_locked_out,
     record_failed_attempt, clear_failed_attempts
 )
 from daemons.weekplan import (
@@ -20,7 +20,7 @@ from daemons.weekplan import (
 )
 from daemons.blocks import (
     init_blocks_db,
-    list_blocks, add_block, rename_block, delete_block,
+    list_blocks, add_block, rename_block, delete_block, reorder_blocks, set_block_color,
     add_block_task, toggle_block_task, rename_block_task, set_block_task_note,
     set_block_task_color, delete_block_task, reorder_block_tasks, move_block_task,
     link_task_to_block, unlink_task_from_block, send_block_task_to_day,
@@ -33,6 +33,7 @@ from daemons.operations import (
     add_objective, toggle_objective, rename_objective,
     delete_objective, reorder_objectives,
 )
+from daemons.debug_mode import is_debug_mode, set_debug_mode, get_release_info
 
 logging.basicConfig(
     level=logging.INFO,
@@ -99,6 +100,20 @@ def consume_sso_token():
             pass
 
 
+@app.before_request
+def block_writes_in_debug_mode():
+    """When Debug/Demo Mode is on, short-circuit every mutating request
+    (except auth and the debug-mode toggle itself) before it reaches any
+    route or daemon. The UI still gets a normal-looking JSON response back,
+    but nothing is written to the database."""
+    if request.method not in ("POST", "PUT", "DELETE", "PATCH"):
+        return
+    if request.endpoint in ("login_page", "logout", "api_debug_mode"):
+        return
+    if is_debug_mode():
+        return jsonify({"ok": True, "demo": True, "message": "Demo mode — not saved"})
+
+
 # ── Auth ──────────────────────────────────────────────────────────────────────
 
 @app.route("/login", methods=["GET", "POST"])
@@ -151,6 +166,27 @@ def api_auth_token():
     return jsonify({"token": token})
 
 
+@app.route("/api/debug-mode", methods=["GET", "POST"])
+@login_required
+def api_debug_mode():
+    if request.method == "GET":
+        return jsonify({"enabled": is_debug_mode()})
+
+    data = request.get_json() or {}
+    if "enabled" not in data or not isinstance(data.get("enabled"), bool):
+        return jsonify({"error": "enabled must be true or false"}), 400
+    result = set_debug_mode(data["enabled"])
+    if "error" in result:
+        return jsonify(result), 400
+    return jsonify(result)
+
+
+@app.route("/api/release-info")
+@login_required
+def api_release_info():
+    return jsonify(get_release_info())
+
+
 # ── Pages ─────────────────────────────────────────────────────────────────────
 
 @app.route("/")
@@ -163,14 +199,14 @@ def index():
 # ── API ───────────────────────────────────────────────────────────────────────
 
 @app.route("/api/week", methods=["GET"])
-@login_required
+@login_required_or_internal
 def api_week_get():
     date_str = request.args.get("date", datetime.now().strftime("%Y-%m-%d"))
     return jsonify(get_or_create_week(date_str))
 
 
 @app.route("/api/week/task", methods=["POST"])
-@login_required
+@login_required_or_internal
 def api_task_add():
     data = request.get_json() or {}
     date_str = data.get("date", "")
@@ -190,7 +226,7 @@ def api_task_add():
 
 
 @app.route("/api/week/toggle", methods=["POST"])
-@login_required
+@login_required_or_internal
 def api_task_toggle():
     data = request.get_json() or {}
     date_str = data.get("date", "")
@@ -223,7 +259,7 @@ def api_task_toggle():
 
 
 @app.route("/api/week/task", methods=["DELETE"])
-@login_required
+@login_required_or_internal
 def api_task_delete():
     data = request.get_json() or {}
     date_str = data.get("date", "")
@@ -243,7 +279,7 @@ def api_task_delete():
 
 
 @app.route("/api/week/recur", methods=["POST"])
-@login_required
+@login_required_or_internal
 def api_task_recur():
     data = request.get_json() or {}
     date_str = data.get("date", "")
@@ -259,7 +295,7 @@ def api_task_recur():
 
 
 @app.route("/api/week/defer", methods=["POST"])
-@login_required
+@login_required_or_internal
 def api_task_defer():
     data = request.get_json() or {}
     date_str = data.get("date", "")
@@ -276,7 +312,7 @@ def api_task_defer():
 
 
 @app.route("/api/week/scratchpad-purge", methods=["POST"])
-@login_required
+@login_required_or_internal
 def api_scratchpad_purge():
     data = request.get_json() or {}
     date_str = data.get("date", "")
@@ -289,7 +325,7 @@ def api_scratchpad_purge():
 
 
 @app.route("/api/week/duplicate", methods=["POST"])
-@login_required
+@login_required_or_internal
 def api_task_duplicate():
     data = request.get_json() or {}
     date_str = data.get("date", "")
@@ -304,7 +340,7 @@ def api_task_duplicate():
 
 
 @app.route("/api/week/attach", methods=["POST"])
-@login_required
+@login_required_or_internal
 def api_task_attach():
     data = request.get_json() or {}
     date_str = data.get("date", "")
@@ -320,7 +356,7 @@ def api_task_attach():
 
 
 @app.route("/api/week/note", methods=["POST"])
-@login_required
+@login_required_or_internal
 def api_task_note():
     data = request.get_json() or {}
     date_str = data.get("date", "")
@@ -336,7 +372,7 @@ def api_task_note():
 
 
 @app.route("/api/week/rename", methods=["POST"])
-@login_required
+@login_required_or_internal
 def api_task_rename():
     data = request.get_json() or {}
     date_str = data.get("date", "")
@@ -353,7 +389,7 @@ def api_task_rename():
 
 
 @app.route("/api/week/reorder", methods=["POST"])
-@login_required
+@login_required_or_internal
 def api_task_reorder():
     data = request.get_json() or {}
     date_str = data.get("date", "")
@@ -368,7 +404,7 @@ def api_task_reorder():
 
 
 @app.route("/api/week/color", methods=["POST"])
-@login_required
+@login_required_or_internal
 def api_set_color():
     data = request.get_json() or {}
     date_str = data.get("date", "")
@@ -384,7 +420,7 @@ def api_set_color():
 
 
 @app.route("/api/week/bind-nra", methods=["POST"])
-@login_required
+@login_required_or_internal
 def api_task_bind_nra():
     data = request.get_json() or {}
     date_str = data.get("date", "")
@@ -400,7 +436,7 @@ def api_task_bind_nra():
 
 
 @app.route("/api/week/bind-dwm", methods=["POST"])
-@login_required
+@login_required_or_internal
 def api_task_bind_dwm():
     data = request.get_json() or {}
     date_str = data.get("date", "")
@@ -416,7 +452,7 @@ def api_task_bind_dwm():
 
 
 @app.route("/api/week/step-toggle", methods=["POST"])
-@login_required
+@login_required_or_internal
 def api_step_toggle():
     data = request.get_json() or {}
     date_str = data.get("date", "")
@@ -451,7 +487,7 @@ def api_step_toggle():
 
 
 @app.route("/api/week/step-count", methods=["POST"])
-@login_required
+@login_required_or_internal
 def api_step_count():
     data = request.get_json() or {}
     date_str = data.get("date", "")
@@ -502,6 +538,29 @@ def api_blocks_delete():
     if not block_id:
         return jsonify({"error": "block_id required"}), 400
     result = delete_block(block_id)
+    return jsonify(result)
+
+
+@app.route("/api/blocks/reorder", methods=["POST"])
+@login_required
+def api_blocks_reorder():
+    data = request.get_json() or {}
+    ordered = data.get("ordered", [])
+    result = reorder_blocks(ordered)
+    return jsonify(result)
+
+
+@app.route("/api/blocks/color", methods=["POST"])
+@login_required
+def api_blocks_color():
+    data = request.get_json() or {}
+    block_id = data.get("block_id", "")
+    color = data.get("color", "")
+    if not block_id:
+        return jsonify({"error": "block_id required"}), 400
+    result = set_block_color(block_id, color)
+    if "error" in result:
+        return jsonify(result), 400
     return jsonify(result)
 
 
@@ -682,7 +741,7 @@ def api_blocks_reset_stale():
 
 
 @app.route("/api/week/operation", methods=["POST"])
-@login_required
+@login_required_or_internal
 def api_task_operation():
     data = request.get_json() or {}
     date_str = data.get("date", "")

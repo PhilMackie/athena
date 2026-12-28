@@ -22,6 +22,7 @@ Full migration plan/rationale: `philVault/dev/Quanta/vault-reorg-plan.md`.
 
 ## Key Resources
 - **Architecture:** `philVault/dev/Quanta/Personal Hub Architecture – Step-by-Step Plan.md`
+- **Phase 2 plan:** `PHASE2.md` (repo root) — Time Blocks UX overhaul (broken into core components), Operations 3-part missions, mobile header fix, unscoped backlog stubs. Added 2026-12-27.
 
 ## Architecture
 
@@ -31,6 +32,7 @@ Full migration plan/rationale: `philVault/dev/Quanta/vault-reorg-plan.md`.
 - `daemons/weekplan.py` — all task CRUD against SQLite
 - `daemons/blocks.py` — Time Blocks: global task-bucket containers, separate from the week grid
 - `daemons/operations.py` — Operations: named, date-ranged focus modes that mute a day column down to Operation work
+- `daemons/debug_mode.py` — Debug/Demo Mode: shared ecosystem pattern (ported from duo-brain 2026-12-27), tracks an on/off flag; `app.py`'s `block_writes_in_debug_mode` before_request hook short-circuits every mutating request while it's on
 - `migrate.py` — one-time import of legacy markdown week files into DB
 - `templates/index.html` — full week UI (SortableJS drag, card panel)
 - `templates/base.html` — base layout (JetBrains Mono, purple accent #b967ff, scanlines)

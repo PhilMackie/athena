@@ -14,10 +14,92 @@
     {% block head %}{% endblock %}
 </head>
 <body class="scanlines">
+    <div id="debug-mode-banner" class="debug-mode-banner hidden">&#128295; DEBUG MODE — changes are not being saved</div>
     <div class="container">
         {% block content %}{% endblock %}
     </div>
+    <button id="debug-settings-link" class="debug-settings-link">Settings</button>
+    <div id="debug-settings-overlay" class="debug-settings-overlay hidden">
+        <div class="debug-settings-modal">
+            <button id="debug-settings-close" class="debug-settings-close" aria-label="Close">&times;</button>
+            <h3>Settings</h3>
+            <div class="debug-settings-section">
+                <p class="debug-settings-label">Release</p>
+                <p id="debug-release-info" class="debug-release-info">&mdash;</p>
+            </div>
+            <div class="debug-settings-section">
+                <div class="debug-settings-row">
+                    <span>Debug / Demo Mode</span>
+                    <label class="debug-toggle-switch">
+                        <input type="checkbox" id="debug-mode-toggle">
+                        <span class="debug-toggle-slider"></span>
+                    </label>
+                </div>
+                <p class="debug-settings-hint">When on, nothing gets saved to the database — safe for demos/screenshots.</p>
+            </div>
+        </div>
+    </div>
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.0/Sortable.min.js"></script>
+    <script>
+    // ── Debug / Demo Mode (shared across every page) ────────────────────────
+    (function () {
+        const link = document.getElementById('debug-settings-link');
+        const overlay = document.getElementById('debug-settings-overlay');
+        const closeBtn = document.getElementById('debug-settings-close');
+        const toggle = document.getElementById('debug-mode-toggle');
+        const banner = document.getElementById('debug-mode-banner');
+        const releaseInfo = document.getElementById('debug-release-info');
+        if (!link || !overlay || !closeBtn || !toggle || !banner || !releaseInfo) return;
+
+        function applyState(enabled) {
+            banner.classList.toggle('hidden', !enabled);
+            toggle.checked = enabled;
+        }
+
+        fetch('/api/debug-mode')
+            .then(r => r.json())
+            .then(data => applyState(!!data.enabled))
+            .catch(() => {});
+
+        function openModal() {
+            overlay.classList.remove('hidden');
+            fetch('/api/release-info')
+                .then(r => r.json())
+                .then(data => {
+                    releaseInfo.textContent = data.message
+                        ? `${data.commit} · ${data.date} · ${data.message}`
+                        : data.commit;
+                })
+                .catch(() => {
+                    releaseInfo.textContent = 'unknown';
+                });
+        }
+
+        function closeModal() {
+            overlay.classList.add('hidden');
+        }
+
+        link.addEventListener('click', openModal);
+        closeBtn.addEventListener('click', closeModal);
+        overlay.addEventListener('click', (e) => {
+            if (e.target === overlay) closeModal();
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') closeModal();
+        });
+
+        toggle.addEventListener('change', () => {
+            fetch('/api/debug-mode', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: toggle.checked })
+            })
+                .then(r => r.json())
+                .then(data => applyState(!!data.enabled))
+                .catch(() => {});
+        });
+    })();
+    </script>
     {% block scripts %}{% endblock %}
 </body>
 </html>

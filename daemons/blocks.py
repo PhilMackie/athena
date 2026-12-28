@@ -39,6 +39,10 @@ def _find_section_idx(conn, week_monday: str, section: str, task_id: str):
     return None
 
 
+# Auto-assigned to each new block in this order — "pink is first, red is last" (Phil, 2026-12-27).
+BLOCK_COLOR_SEQUENCE = ['pink', 'purple', 'blue', 'teal', 'green', 'yellow', 'orange', 'red']
+
+
 def init_blocks_db():
     """Create block tables if they don't exist, and seed 2 default blocks once."""
     with get_db() as conn:
@@ -50,6 +54,10 @@ def init_blocks_db():
                 created_at TEXT NOT NULL
             )
         """)
+        try:
+            conn.execute('ALTER TABLE time_blocks ADD COLUMN color TEXT')
+        except Exception:
+            pass
         conn.execute("""
             CREATE TABLE IF NOT EXISTS time_block_tasks (
                 id           TEXT PRIMARY KEY,
@@ -69,8 +77,14 @@ def init_blocks_db():
         """)
         if not conn.execute("SELECT 1 FROM migrations WHERE name='seed_default_blocks'").fetchone():
             now = datetime.utcnow().isoformat()
-            conn.execute("INSERT INTO time_blocks VALUES (?,?,?,?)", (str(uuid.uuid4()), "Block 1", 0, now))
-            conn.execute("INSERT INTO time_blocks VALUES (?,?,?,?)", (str(uuid.uuid4()), "Block 2", 1, now))
+            conn.execute(
+                "INSERT INTO time_blocks (id, name, position, created_at, color) VALUES (?,?,?,?,?)",
+                (str(uuid.uuid4()), "Block 1", 0, now, BLOCK_COLOR_SEQUENCE[0]),
+            )
+            conn.execute(
+                "INSERT INTO time_blocks (id, name, position, created_at, color) VALUES (?,?,?,?,?)",
+                (str(uuid.uuid4()), "Block 2", 1, now, BLOCK_COLOR_SEQUENCE[1]),
+            )
             conn.execute("INSERT INTO migrations VALUES ('seed_default_blocks')")
 
 
@@ -113,6 +127,7 @@ def list_blocks() -> list:
                 "id": b["id"],
                 "name": b["name"],
                 "position": b["position"],
+                "color": b["color"],
                 "tasks": [
                     {
                         "kind": "own",
@@ -138,11 +153,12 @@ def add_block(name: str = None) -> dict:
         count = conn.execute("SELECT COUNT(*) FROM time_blocks").fetchone()[0]
         block_name = (name or "").strip() or f"Block {count + 1}"
         block_id = str(uuid.uuid4())
+        color = BLOCK_COLOR_SEQUENCE[count % len(BLOCK_COLOR_SEQUENCE)]
         conn.execute(
-            "INSERT INTO time_blocks VALUES (?,?,?,?)",
-            (block_id, block_name, max_pos + 1, now),
+            "INSERT INTO time_blocks (id, name, position, created_at, color) VALUES (?,?,?,?,?)",
+            (block_id, block_name, max_pos + 1, now, color),
         )
-    return {"id": block_id, "name": block_name, "position": max_pos + 1}
+    return {"id": block_id, "name": block_name, "position": max_pos + 1, "color": color}
 
 
 def rename_block(block_id: str, name: str) -> dict:
@@ -154,6 +170,28 @@ def rename_block(block_id: str, name: str) -> dict:
         if not row:
             return {"error": "Block not found"}
         conn.execute("UPDATE time_blocks SET name=? WHERE id=?", (name, block_id))
+    return {"status": "saved"}
+
+
+def set_block_color(block_id: str, color: str) -> dict:
+    """Set a block's color and cascade it onto every task currently in the
+    block — own tasks and linked day/Scratchpad/Someday tasks alike. Color
+    stays cosmetic per-task after this (see makeTaskEl/card panel), this just
+    gives every task in the block the same starting color."""
+    color = (color or "").strip() or None
+    with get_db() as conn:
+        if not conn.execute("SELECT 1 FROM time_blocks WHERE id=?", (block_id,)).fetchone():
+            return {"error": "Block not found"}
+        conn.execute("UPDATE time_blocks SET color=? WHERE id=?", (color, block_id))
+        conn.execute("UPDATE time_block_tasks SET color=? WHERE block_id=?", (color, block_id))
+        conn.execute("UPDATE tasks SET color=? WHERE block_id=?", (color, block_id))
+    return {"status": "saved"}
+
+
+def reorder_blocks(ordered_ids: list) -> dict:
+    with get_db() as conn:
+        for i, block_id in enumerate(ordered_ids):
+            conn.execute("UPDATE time_blocks SET position=? WHERE id=?", (i, block_id))
     return {"status": "saved"}
 
 
@@ -184,8 +222,13 @@ def add_block_task(block_id: str, text: str, note: str = None, color: str = None
         return {"error": "Task text required"}
     now = datetime.utcnow().isoformat()
     with get_db() as conn:
-        if not conn.execute("SELECT 1 FROM time_blocks WHERE id=?", (block_id,)).fetchone():
+        block = conn.execute("SELECT color FROM time_blocks WHERE id=?", (block_id,)).fetchone()
+        if not block:
             return {"error": "Block not found"}
+        # A new own task with no explicit color inherits the block's current
+        # color, so the block reads as one color at a glance; still editable
+        # per-task afterward (color stays cosmetic).
+        effective_color = color or block["color"]
         max_pos = conn.execute(
             "SELECT COALESCE(MAX(position), -1) FROM time_block_tasks WHERE block_id=?",
             (block_id,),
@@ -195,7 +238,7 @@ def add_block_task(block_id: str, text: str, note: str = None, color: str = None
             """INSERT INTO time_block_tasks
                (id, block_id, position, text, checked, note, color, created_at)
                VALUES (?,?,?,?,0,?,?,?)""",
-            (task_id, block_id, max_pos + 1, text, note.strip() if note else None, color or None, now),
+            (task_id, block_id, max_pos + 1, text, note.strip() if note else None, effective_color, now),
         )
     return {"id": task_id, "status": "saved"}
 
@@ -354,7 +397,8 @@ def reset_stale_tasks() -> dict:
     """Sweep leftover block work from a previous day. Checked leftovers are
     discarded (own tasks deleted, linked tasks just unlinked); unchecked ones
     are filed onto yesterday's day column so nothing worked on is lost, then
-    today's blocks start clean."""
+    today's blocks start clean. Any block left with zero tasks (own or linked)
+    afterward is deleted outright — Phil was clearing these by hand every day."""
     today = date.today()
     yesterday = today - timedelta(days=1)
     yesterday_str = yesterday.isoformat()
@@ -410,4 +454,20 @@ def reset_stale_tasks() -> dict:
             _normalize_positions(conn, target_monday, target_section)
         moved += 1
 
-    return {"status": "done", "moved": moved, "deleted": deleted, "unlinked": unlinked}
+    with get_db() as conn:
+        empty_block_ids = [
+            b["id"] for b in conn.execute("SELECT id FROM time_blocks").fetchall()
+            if conn.execute(
+                "SELECT COUNT(*) FROM time_block_tasks WHERE block_id=?", (b["id"],)
+            ).fetchone()[0] == 0
+            and conn.execute(
+                "SELECT COUNT(*) FROM tasks WHERE block_id=?", (b["id"],)
+            ).fetchone()[0] == 0
+        ]
+    for block_id in empty_block_ids:
+        delete_block(block_id)
+
+    return {
+        "status": "done", "moved": moved, "deleted": deleted, "unlinked": unlinked,
+        "blocks_removed": len(empty_block_ids),
+    }

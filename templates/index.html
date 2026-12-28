@@ -60,6 +60,15 @@
     </select>
     <select id="wp-view-filter-value" style="display:none"></select>
     <button id="wp-view-filter-clear" style="display:none" title="Clear">&times;</button>
+
+    <!-- Sort by: reorders each day column + Scratchpad/Someday on screen only —
+         never writes a new position to the DB, so it can't clobber real order. -->
+    <select id="wp-sort-select">
+        <option value="">Sort by&hellip;</option>
+        <option value="tag">Tag</option>
+        <option value="color">Color</option>
+        <option value="block">Block</option>
+    </select>
 </div>
 
 <!-- 7-column day grid -->
@@ -788,6 +797,12 @@ function renderWeek(data) {
 
     refreshWeekViewFilterUI(data);
     applyWeekViewFilter();
+
+    if (weekSortBy === 'block' && cachedBlocks.length === 0) {
+        fetchBlocksList().then(applyWeekSort);
+    } else {
+        applyWeekSort();
+    }
 }
 
 function makeTaskEl(task, dateStr, section, prefixColorMap = {}) {
@@ -1202,6 +1217,62 @@ function refreshBlockViewFilterUI(blocks, today) {
         set: (f) => { blockViewFilter = f; saveViewFilter('athena-block-view-filter', f); },
         tasks: () => allBlockViewTasks(blocks, today),
         apply: applyBlockViewFilter,
+    });
+}
+
+// ── Sort by (Week view only) ────────────────────────────────────────────────
+// Reorders what's on screen — never writes a new `position` to the DB, so
+// switching back to "Sort by…" just re-renders from the server's real order
+// instead of needing to remember what it was.
+
+let weekSortBy = loadViewFilter('athena-week-sort-by') || '';
+
+function getSortKey(el, sortBy) {
+    if (sortBy === 'tag') {
+        const tag = getTaskTag(el.dataset.text);
+        return tag || '￿'; // untagged sorts last
+    }
+    if (sortBy === 'color') {
+        const order = Object.keys(COLOR_MAP);
+        const idx = order.indexOf(el.dataset.color);
+        return idx === -1 ? order.length : idx;
+    }
+    if (sortBy === 'block') {
+        const block = cachedBlocks.find(b => b.id === el.dataset.blockId);
+        return block ? block.position : Infinity;
+    }
+    return null;
+}
+
+function sortContainerTasks(container, sortBy) {
+    if (!container || !sortBy) return;
+    const items = Array.from(container.querySelectorAll('.wp-task-item'));
+    if (items.length < 2) return;
+    items
+        .map((el, i) => ({ el, i, key: getSortKey(el, sortBy) }))
+        .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.i - b.i))
+        .forEach(({ el }) => container.appendChild(el));
+}
+
+function applyWeekSort() {
+    if (!weekSortBy) return;
+    document.querySelectorAll('#week-grid .day-tasks').forEach(c => sortContainerTasks(c, weekSortBy));
+    sortContainerTasks(document.getElementById('scratchpad-tasks'), weekSortBy);
+    sortContainerTasks(document.getElementById('someday-tasks'), weekSortBy);
+}
+
+const wpSortSelect = document.getElementById('wp-sort-select');
+if (wpSortSelect) {
+    wpSortSelect.value = weekSortBy;
+    wpSortSelect.addEventListener('change', async () => {
+        weekSortBy = wpSortSelect.value;
+        saveViewFilter('athena-week-sort-by', weekSortBy || null);
+        if (weekSortBy === 'block' && cachedBlocks.length === 0) await fetchBlocksList();
+        if (!weekSortBy) {
+            await loadWeek(currentWeekMonday); // restore true DB order
+        } else {
+            applyWeekSort();
+        }
     });
 }
 
